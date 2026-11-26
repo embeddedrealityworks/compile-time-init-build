@@ -5,6 +5,7 @@
 
 #include <stdx/bitset.hpp>
 #include <stdx/concepts.hpp>
+#include <stdx/ct_string.hpp>
 #include <stdx/static_assert.hpp>
 #include <stdx/tuple.hpp>
 #include <stdx/tuple_algorithms.hpp>
@@ -31,7 +32,7 @@ template <typename Irq> using get_flows_t = typename Irq::flows_t;
 template <typename Irq> using get_all_flows_t = typename Irq::all_flows_t;
 
 template <typename Irq>
-using get_name_list_t = stdx::type_list<typename Irq::name_t>;
+using get_name_list_t = stdx::type_list<stdx::constant_name_of_t<Irq>>;
 
 template <typename Irq>
 using has_real_enable_field =
@@ -66,32 +67,27 @@ using collect_t = boost::mp11::mp_apply<
     boost::mp11::mp_unique<boost::mp11::mp_apply<
         boost::mp11::mp_append, boost::mp11::mp_transform<F, Desc<Root>>>>>;
 
-template <typename Name> struct has_name {
-    template <typename Irq> using fn = std::is_same<Name, typename Irq::name_t>;
-};
-
-template <typename Irq> using get_name_t = typename Irq::name_t;
-
 template <typename Item, template <typename> typename F> struct has_item_by {
     template <typename Irq> using fn = boost::mp11::mp_contains<F<Irq>, Item>;
 };
 
 template <typename Irqs> struct with_resource {
     template <typename Resource>
-    using fn = stdx::tt_pair<
-        Resource,
-        boost::mp11::mp_transform<
-            get_name_t, boost::mp11::mp_copy_if_q<
-                            Irqs, has_item_by<Resource, get_resources_t>>>>;
+    using fn =
+        stdx::tt_pair<Resource,
+                      boost::mp11::mp_transform<
+                          stdx::constant_name_of_t,
+                          boost::mp11::mp_copy_if_q<
+                              Irqs, has_item_by<Resource, get_resources_t>>>>;
 };
 
 template <typename Irqs> struct with_resource_propagated {
     template <typename Resource>
     using fn = stdx::tt_pair<
-        Resource,
-        boost::mp11::mp_transform<
-            get_name_t, boost::mp11::mp_copy_if_q<
-                            Irqs, has_item_by<Resource, get_all_resources_t>>>>;
+        Resource, boost::mp11::mp_transform<
+                      stdx::constant_name_of_t,
+                      boost::mp11::mp_copy_if_q<
+                          Irqs, has_item_by<Resource, get_all_resources_t>>>>;
 };
 
 template <typename Irqs> struct with_flow {
@@ -99,16 +95,17 @@ template <typename Irqs> struct with_flow {
     using fn = stdx::tt_pair<
         Flow,
         boost::mp11::mp_transform<
-            get_name_t,
+            stdx::constant_name_of_t,
             boost::mp11::mp_copy_if_q<Irqs, has_item_by<Flow, get_flows_t>>>>;
 };
 
 template <typename Irqs> struct with_flow_propagated {
     template <typename Flow>
-    using fn = stdx::tt_pair<
-        Flow, boost::mp11::mp_transform<
-                  get_name_t, boost::mp11::mp_copy_if_q<
-                                  Irqs, has_item_by<Flow, get_all_flows_t>>>>;
+    using fn =
+        stdx::tt_pair<Flow, boost::mp11::mp_transform<
+                                stdx::constant_name_of_t,
+                                boost::mp11::mp_copy_if_q<
+                                    Irqs, has_item_by<Flow, get_all_flows_t>>>>;
 };
 
 template <typename Field> struct register_for {
@@ -246,6 +243,16 @@ using is_propagate_policy = std::bool_constant<propagate_policylike<T>>;
 template <typename Default, typename... Ps>
 using select_propagate_policy_t =
     select_policy_t<Default, is_propagate_policy, Ps...>;
+
+template <typename R, typename F, typename N> struct enable_state_t {
+    constinit static inline R resources{};
+    constinit static inline F flows{};
+    constinit static inline N named{};
+};
+template <typename R, typename F, typename N>
+inline auto enable_state = enable_state_t<R, F, N>{};
+
+template <typename T, typename R> inline auto shadow_enable = T{};
 } // namespace detail
 
 template <typename Root, detail::dynamic_hal_for<Root> Hal,
@@ -255,23 +262,22 @@ struct dynamic_controller {
     // keep track of which resources/flows/irqs have been manually
     // enabled/disabled
     using resources_t = detail::collect_t<Root, detail::get_resources_t>;
-    constinit static inline resources_t resource_enables{};
-
     using flows_t = detail::collect_t<Root, detail::get_flows_t>;
-    constinit static inline flows_t flow_enables{};
-
     using irq_names_t = detail::collect_t<Root, detail::get_name_list_t>;
-    constinit static inline irq_names_t named_enables{};
+
+    static auto enables() -> auto & {
+        return detail::enable_state<resources_t, flows_t, irq_names_t>;
+    }
 
     // update bitsets as necessary
     template <typename T, detail::unknown_policylike UP>
     static auto enable_one() -> void {
         if constexpr (boost::mp11::mp_contains<resources_t, T>::value) {
-            resource_enables.template set<T>();
+            enables().resources.template set<T>();
         } else if constexpr (boost::mp11::mp_contains<flows_t, T>::value) {
-            flow_enables.template set<T>();
+            enables().flows.template set<T>();
         } else if constexpr (boost::mp11::mp_contains<irq_names_t, T>::value) {
-            named_enables.template set<T>();
+            enables().named.template set<T>();
         } else {
             UP::template enable<T>();
         }
@@ -280,11 +286,11 @@ struct dynamic_controller {
     template <typename T, detail::unknown_policylike UP>
     static auto disable_one() -> void {
         if constexpr (boost::mp11::mp_contains<resources_t, T>::value) {
-            resource_enables.template reset<T>();
+            enables().resources.template reset<T>();
         } else if constexpr (boost::mp11::mp_contains<flows_t, T>::value) {
-            flow_enables.template reset<T>();
+            enables().flows.template reset<T>();
         } else if constexpr (boost::mp11::mp_contains<irq_names_t, T>::value) {
-            named_enables.template reset<T>();
+            enables().named.template reset<T>();
         } else {
             UP::template disable<T>();
         }
@@ -296,8 +302,9 @@ struct dynamic_controller {
     template <typename Register>
     using register_t = typename Hal::template register_datatype_t<Register>;
 
-    template <typename Register>
-    constinit static inline register_t<Register> shadow_enable{};
+    template <typename Register> static auto shadow_enable() -> auto & {
+        return detail::shadow_enable<register_t<Register>, Register>;
+    }
 
     // which IRQs are potentially affected by a change?
     template <typename PropagatePolicy, typename... Ts>
@@ -319,7 +326,8 @@ struct dynamic_controller {
                          affected_irq_names_by_resource_t,
                          affected_irq_names_by_flow_t>>>([]<typename... Ss>() {
                 return boost::mp11::mp_append<boost::mp11::mp_copy_if_q<
-                    detail::descendants_t<Root>, detail::has_name<Ss>>...>{};
+                    detail::descendants_t<Root>,
+                    stdx::matching_name_q<Ss::value>>...>{};
             }));
         return affected_irqs_t{};
     }
@@ -333,8 +341,8 @@ struct dynamic_controller {
     // compute value for register
     template <typename Reg, typename Irq, typename T>
     static auto compute_register(T &new_value) -> void {
-        if (EnablePolicy::template is_on<Irq>(named_enables, resource_enables,
-                                              flow_enables)) {
+        if (EnablePolicy::template is_on<Irq>(
+                enables().named, enables().resources, enables().flows)) {
             new_value |= mask_for<Reg, Irq>();
         }
     }
@@ -374,9 +382,13 @@ struct dynamic_controller {
                     (compute_register<reg_t, I>(value), ...,
                      compute_register<reg_t, Is>(value));
 
-                    auto &shadow_value = shadow_enable<reg_t>;
+                    auto &shadow_value = shadow_enable<reg_t>();
                     auto new_value = (shadow_value & ~mask) | value;
-                    WriteFn(r, shadow_value, new_value);
+
+                    // workaround for
+                    // https://github.com/llvm/llvm-project/issues/129778
+                    auto fn = WriteFn;
+                    fn(r, shadow_value, new_value);
                 }
             },
             by_registers);
@@ -394,9 +406,9 @@ struct dynamic_controller {
     // and clear all shadow state
     template <typename ActiveResources, typename ActiveFlows, typename IrqList>
     static auto reset_internal_state() -> void {
-        resource_enables = resources_t{ActiveResources{}};
-        flow_enables = flows_t{ActiveFlows{}};
-        named_enables = irq_names_t{stdx::all_bits};
+        enables().resources = resources_t{ActiveResources{}};
+        enables().flows = flows_t{ActiveFlows{}};
+        enables().named = irq_names_t{stdx::all_bits};
 
         constexpr auto by_registers =
             stdx::gather_by<detail::get_register_q<Hal>::template from_irq>(
@@ -407,7 +419,7 @@ struct dynamic_controller {
                     decltype(detail::register_for<
                              typename I::enable_field_t>::template fn<Hal>());
                 if constexpr (not is_no_register_v<reg_t>) {
-                    shadow_enable<reg_t> = {};
+                    shadow_enable<reg_t>() = {};
                 }
             },
             by_registers);
@@ -424,7 +436,7 @@ struct dynamic_controller {
                     decltype(detail::register_for<
                              typename I::enable_field_t>::template fn<Hal>());
                 if constexpr (not is_no_register_v<reg_t>) {
-                    auto &value = shadow_enable<reg_t>;
+                    auto &value = shadow_enable<reg_t>();
                     ((value |= mask_for<reg_t, I>()), ...,
                      (value |= mask_for<reg_t, Is>()));
                 }
@@ -437,9 +449,9 @@ struct dynamic_controller {
     struct mutex_t;
 
     static auto reset() -> void {
-        resource_enables.reset();
-        flow_enables.reset();
-        named_enables.reset();
+        enables().resources.reset();
+        enables().flows.reset();
+        enables().named.reset();
 
         using enable_irqs_t =
             boost::mp11::mp_copy_if<detail::descendants_t<Root>,
@@ -502,10 +514,9 @@ struct dynamic_controller {
 
     template <stdx::ct_string... IrqNames, typename... Policies>
     static auto enable(Policies...) -> void {
-        using affected_irqs_t =
-            boost::mp11::mp_append<boost::mp11::mp_copy_if_q<
-                detail::descendants_t<Root>,
-                detail::has_name<stdx::cts_t<IrqNames>>>...>;
+        using affected_irqs_t = boost::mp11::mp_append<
+            boost::mp11::mp_copy_if_q<detail::descendants_t<Root>,
+                                      stdx::matching_name_q<IrqNames>>...>;
         conc::call_in_critical_section<mutex_t>([] {
             (enable_one<stdx::cts_t<IrqNames>,
                         detail::select_unknown_policy_t<error_unknowns_t,
@@ -516,10 +527,9 @@ struct dynamic_controller {
     }
     template <stdx::ct_string... IrqNames, typename... Policies>
     static auto disable(Policies...) -> void {
-        using affected_irqs_t =
-            boost::mp11::mp_append<boost::mp11::mp_copy_if_q<
-                detail::descendants_t<Root>,
-                detail::has_name<stdx::cts_t<IrqNames>>>...>;
+        using affected_irqs_t = boost::mp11::mp_append<
+            boost::mp11::mp_copy_if_q<detail::descendants_t<Root>,
+                                      stdx::matching_name_q<IrqNames>>...>;
         conc::call_in_critical_section<mutex_t>([] {
             (disable_one<stdx::cts_t<IrqNames>,
                          detail::select_unknown_policy_t<error_unknowns_t,

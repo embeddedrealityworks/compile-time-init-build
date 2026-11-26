@@ -20,9 +20,8 @@ namespace detail {
  * A Class that defines a message callback and provides methods for validating
  * and handling incoming messages.
  */
-template <stdx::ct_string Name, typename Msg, match::matcher M,
-          stdx::callable F>
-struct callback {
+template <auto Name, typename Msg, match::matcher M, stdx::callable F>
+struct callback : stdx::with_shrunk_name<Name> {
     [[nodiscard]] auto is_match(auto const &data) const -> bool {
         return msg::call_with_message<Msg>(matcher, data);
     }
@@ -36,8 +35,7 @@ struct callback {
             CIB_APPEND_LOG_ENV(typename Msg::env_t);
             CIB_LOG("Incoming message matched [{}], because [{}]{}, executing "
                     "callback",
-                    stdx::cts_t<Name>{}, matcher.describe(),
-                    stdx::cts_t<Extra>{});
+                    stdx::ct<Name>(), matcher.describe(), stdx::cts_t<Extra>{});
             msg::call_with_message<Msg, Nexus>(callable, data,
                                                std::forward<Args>(args)...);
             return true;
@@ -55,7 +53,7 @@ struct callback {
                 },
                 data);
             CIB_APPEND_LOG_ENV(typename Msg::env_t);
-            CIB_LOG("    {} - F:({})", stdx::cts_t<Name>{}, desc);
+            CIB_LOG("    {} - F:({})", stdx::ct<Name>(), desc);
         }
     }
 
@@ -66,19 +64,18 @@ struct callback {
     template <match::matcher NewM>
     using rebind_matcher = callback<Name, Msg, NewM, F>;
 
-    constexpr static auto name = Name;
     [[no_unique_address]] matcher_t matcher;
     [[no_unique_address]] callable_t callable;
 };
 
-template <stdx::ct_string Name, typename Msg> struct callback_construct_t {
+template <auto Name, typename Msg> struct callback_construct_t {
     template <match::matcher M, stdx::callable F>
     [[nodiscard]] constexpr auto operator()(M, F &&f) const {
         using ::operator and;
         using matcher_t =
             decltype(match::sum_of_products(M{} and typename Msg::matcher_t{}));
         return callback<Name, Msg, matcher_t, std::remove_cvref_t<F>>{
-            matcher_t{}, std::forward<F>(f)};
+            {}, matcher_t{}, std::forward<F>(f)};
     }
 
     template <msg::matcher_maker M, stdx::callable F>
@@ -91,16 +88,16 @@ template <stdx::ct_string Name, typename Msg> struct callback_construct_t {
     [[nodiscard]] constexpr auto operator()(F &&f) const {
         using matcher_t = typename Msg::matcher_t;
         return callback<Name, Msg, matcher_t, std::remove_cvref_t<F>>{
-            matcher_t{}, std::forward<F>(f)};
+            {}, matcher_t{}, std::forward<F>(f)};
     }
 };
 
-template <typename Cond, stdx::ct_string Name, typename Msg, match::matcher M,
+template <typename Cond, auto Name, typename Msg, match::matcher M,
           stdx::callable F>
 constexpr auto make_runtime_conditional(Cond, callback<Name, Msg, M, F> cb) {
     using ::operator and;
 
-    auto predicate = match::predicate<Cond::ct_name>(
+    auto predicate = match::predicate<stdx::name_of_v<Cond>>(
         [](auto...) -> bool { return static_cast<bool>(Cond{}); });
     using predicate_t = decltype(predicate);
 
@@ -109,11 +106,12 @@ constexpr auto make_runtime_conditional(Cond, callback<Name, Msg, M, F> cb) {
 
     using new_cb_t = callback<Name, Msg, new_matcher_t, F>;
 
-    return new_cb_t{new_matcher, cb.callable};
+    return new_cb_t{{}, new_matcher, cb.callable};
 }
 
 } // namespace detail
 
 template <stdx::ct_string Name, typename Msg>
-constexpr inline auto callback = detail::callback_construct_t<Name, Msg>{};
+constexpr inline auto callback =
+    detail::callback_construct_t<stdx::shrink<Name>(), Msg>{};
 } // namespace msg
