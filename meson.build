@@ -98,3 +98,16 @@ cib_dep = declare_dependency(
         stdx_dep,
     ],
 )
+
+# String catalog for binary logging (cmake/string_catalog.cmake). Meson has no
+# functions, so a user repeats gen_str_catalog() as three steps:
+#   lib     = static_library(..., dependencies: cib_log_binary_dep)
+#   undefs  = custom_target(input: lib, command: [find_program('nm'), '-uC', '@INPUT@'], capture: true, ...)
+#   strings = custom_target(input: undefs, output: ['strings.cpp', 'strings.json', 'strings.xml'],
+#                           command: [cib_python, cib_gen_str_catalog, '--input', '@INPUT@',
+#                                     '--cpp_output', '@OUTPUT0@', '--json_output', '@OUTPUT1@',
+#                                     '--xml_output', '@OUTPUT2@'], depend_files: cib_gen_str_catalog_files)
+# and links strings[0] with lib. Decode with python/cib/log_decode.py and strings.json.
+cib_python = find_program('python3', native: true)
+cib_gen_str_catalog = files('python/cib/gen_str_catalog.py')
+cib_gen_str_catalog_files = files('python/cib/gen_str_catalog.py', 'python/cib/gen_utils.py')
