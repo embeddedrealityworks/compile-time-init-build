@@ -28,3 +28,7 @@
 # don't ignore python CIB dir
 !python/intel-compile-time-init-build/
 **/*.egg-info/
+
+# ignore mesonic things and macOS files
+.DS_Store
+.meson-subproject-project-hash.txt
